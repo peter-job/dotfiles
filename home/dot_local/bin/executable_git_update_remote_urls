@@ -1,0 +1,70 @@
+#!/bin/bash
+# Replace the prefix of a remote URL in all git repos under a directory.
+# Dry run by default; pass -w to actually write.
+#
+# Example: -f git@bitbucket.org:taggle -t git@ssh.bitbucket.org:taggle
+#   git@bitbucket.org:taggle/api.git -> git@ssh.bitbucket.org:taggle/api.git
+#
+# Usage: git_update_remote_urls -f FROM -t TO [-d DEPTH] [-R REMOTE] [-w] [DIR]
+#   -f FROM    URL prefix to match (must match from the start of the URL)
+#   -t TO      Prefix to replace it with
+#   -d DEPTH   Max levels below DIR at which a repo may sit (default 3; 0 = DIR only)
+#   -R REMOTE  Remote to update (default origin)
+#   -w         Write changes (default is dry run)
+#   DIR        Root directory (default .)
+#
+# Exit status: 0 if every update succeeded or was skipped, 1 if any failed.
+
+set -uo pipefail
+
+from=
+to=
+depth=3
+remote=origin
+write=0
+
+usage() { echo "Usage: ${0##*/} -f from_prefix -t to_prefix [-d depth] [-R remote] [-w] [dir]" >&2; exit 2; }
+
+while getopts ":f:t:d:R:wh" opt; do
+  case $opt in
+    f) from=$OPTARG ;;
+    t) to=$OPTARG ;;
+    d) depth=$OPTARG ;;
+    R) remote=$OPTARG ;;
+    w) write=1 ;;
+    *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+root=${1:-.}
+
+[[ -n $from && -n $to && -n $remote && $depth =~ ^[0-9]+$ ]] || usage
+[[ -d $root ]] || { echo "Not a directory: $root" >&2; exit 2; }
+
+(( write )) || echo "Dry run; pass -w to write." >&2
+
+update_one() {
+  local repo=$1 url new_url
+  [[ -n $repo ]] || return 0
+  url=$(git -C "$repo" remote get-url "$remote" 2>/dev/null) || return 0
+  [[ $url == "$from"* ]] || return 0
+  new_url=$to${url#"$from"}
+  printf '%s\n  %s\n  -> %s\n' "$repo" "$url" "$new_url"
+  (( write )) || return 0
+  if ! git -C "$repo" remote set-url "$remote" "$new_url"; then
+    printf 'FAIL  %s\n' "$repo"; return 1
+  fi
+}
+
+# A repo at depth N has its .git entry at depth N+1. .git may be a dir or a
+# file (worktrees, submodules). -prune stops descent into .git directories.
+status=0
+while IFS= read -r -d '' repo; do
+  update_one "$repo" || status=1
+done < <(
+  find "$root" -maxdepth $((depth + 1)) -name .git -prune -print0 \
+    | while IFS= read -r -d '' g; do printf '%s\0' "${g%/.git}"; done \
+    | sort -z
+)
+
+(( status == 0 )) || { echo "One or more updates failed." >&2; exit 1; }

@@ -1,0 +1,64 @@
+#!/bin/bash
+# Pull all git repos under a directory, up to a given depth.
+#
+# Usage: git_pull_all [-d DEPTH] [-j JOBS] [-r] [DIR]
+#   -d DEPTH  Max levels below DIR at which a repo may sit (default 3; 0 = DIR only)
+#   -j JOBS   Parallel pulls (default 1)
+#   -r        Use --rebase --autostash instead of --ff-only
+#   DIR       Root directory (default .)
+#
+# Exit status: 0 if every pull succeeded or was skipped, 1 if any failed.
+
+set -uo pipefail
+
+depth=3
+jobs=1
+rebase=0
+
+usage() { echo "Usage: ${0##*/} [-d depth] [-j jobs] [-r] [dir]" >&2; exit 2; }
+
+while getopts ":d:j:rh" opt; do
+  case $opt in
+    d) depth=$OPTARG ;;
+    j) jobs=$OPTARG ;;
+    r) rebase=1 ;;
+    *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+root=${1:-.}
+
+[[ $depth =~ ^[0-9]+$ && $jobs =~ ^[1-9][0-9]*$ ]] || usage
+[[ -d $root ]] || { echo "Not a directory: $root" >&2; exit 2; }
+
+if (( rebase )); then pull_args="--rebase --autostash"; else pull_args="--ff-only"; fi
+export pull_args
+export GIT_TERMINAL_PROMPT=0   # fail instead of hanging on credential prompts
+
+pull_one() {
+  local repo=$1 out
+  [[ -n $repo ]] || return 0
+  if ! git -C "$repo" symbolic-ref -q HEAD >/dev/null; then
+    printf 'SKIP  %s (detached HEAD)\n' "$repo"; return 0
+  fi
+  if ! git -C "$repo" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then
+    printf 'SKIP  %s (no upstream)\n' "$repo"; return 0
+  fi
+  # shellcheck disable=SC2086  # word splitting of pull_args is intended
+  if out=$(git -C "$repo" pull $pull_args 2>&1); then
+    printf 'OK    %s\n' "$repo"
+  else
+    printf 'FAIL  %s\n%s\n' "$repo" "$(sed 's/^/      /' <<<"$out")"
+    return 1
+  fi
+}
+export -f pull_one
+
+# A repo at depth N has its .git entry at depth N+1. .git may be a dir or a
+# file (worktrees, submodules). -prune stops descent into .git directories.
+find "$root" -maxdepth $((depth + 1)) -name .git -prune -print0 \
+  | while IFS= read -r -d '' g; do printf '%s\0' "${g%/.git}"; done \
+  | sort -z \
+  | xargs -0 -n1 -P "$jobs" bash -c 'pull_one "$1"' _
+
+(( $? == 0 )) || { echo "One or more pulls failed." >&2; exit 1; }
