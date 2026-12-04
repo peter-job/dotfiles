@@ -11,3 +11,7 @@
 {{/* Global Brewfile is symlinked to specific profile in chezmoi source directory */}}
 .Brewfile
 {{- end }}
+{{/* nvm runtime state; keep it out of the exact .nvm external */}}
+.nvm/versions
+.nvm/alias
+.nvm/.cache
